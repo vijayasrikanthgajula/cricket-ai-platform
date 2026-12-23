@@ -10,3 +10,6 @@ uploads/
 *.mov
 .DS_Store
 node_modules/
+
+data/
+*.zip

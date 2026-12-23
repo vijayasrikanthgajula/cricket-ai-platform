@@ -178,3 +178,42 @@ async def upload_video(file: UploadFile = File(...)):
         "saved_to": str(dest),
         "status": "ready_for_segmentation",
     }
+
+@router.get("/cricsheet/matches")
+def search_cricsheet_matches(q: str = "", match_type: str = "", limit: int = 25):
+    conn = get_connection()
+    try:
+        sql = "SELECT * FROM cricsheet_matches WHERE 1=1"
+        params = []
+        if q.strip():
+            sql += " AND (title LIKE ? OR venue LIKE ? OR team_a LIKE ? OR team_b LIKE ?)"
+            like = f"%{q.strip()}%"
+            params.extend([like, like, like, like])
+        if match_type.strip():
+            sql += " AND match_type = ?"
+            params.append(match_type.strip())
+        sql += " ORDER BY match_date DESC LIMIT ?"
+        params.append(min(100, max(1, limit)))
+        rows = conn.execute(sql, params).fetchall()
+        total = conn.execute("SELECT COUNT(*) FROM cricsheet_matches").fetchone()[0]
+        return {"total_matches_in_db": total, "results": [dict(r) for r in rows]}
+    finally:
+        conn.close()
+
+
+@router.get("/cricsheet/players")
+def search_cricsheet_players(q: str = "", limit: int = 25):
+    conn = get_connection()
+    try:
+        sql = "SELECT * FROM cricsheet_player_stats WHERE 1=1"
+        params = []
+        if q.strip():
+            sql += " AND player_name LIKE ?"
+            params.append(f"%{q.strip()}%")
+        sql += " ORDER BY matches_played DESC LIMIT ?"
+        params.append(min(100, max(1, limit)))
+        rows = conn.execute(sql, params).fetchall()
+        total = conn.execute("SELECT COUNT(*) FROM cricsheet_player_stats").fetchone()[0]
+        return {"total_players_in_db": total, "results": [dict(r) for r in rows]}
+    finally:
+        conn.close()
