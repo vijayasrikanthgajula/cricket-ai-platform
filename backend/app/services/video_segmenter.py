@@ -1,81 +1,83 @@
-import json
-from pathlib import Path
-from typing import Dict, List
+# backend/app/services/video_segmenter.py
+"""Heuristic segmentation from motion and grass colour. It does NOT recognise deliveries."""
+import math
 
 import cv2
 import numpy as np
 
+ACTION = "Active Delivery / Action Replay"
+BREAK = "Dead Ball / Ad / Static Break"
 
-def segment_live_play_chunks(
-    video_path: str,
-    output_json: str,
-    sample_every_n_frames: int = 15,
-    padding_seconds: float = 2.0,
-    green_pitch_threshold: float = 0.22,
-) -> Dict:
-    """
-    Streams a large video file (1 GB+) frame-by-frame without loading it into RAM.
-    Uses a green-field color ratio + scene-change check to mark candidate live-play
-    segments, adds +/- padding_seconds so run-ups/follow-throughs are not cut,
-    and preserves ambiguous frames rather than deleting raw video.
-    """
-    cap = cv2.VideoCapture(video_path)
-    if not cap.isOpened():
-        raise FileNotFoundError(f"Could not open video: {video_path}")
 
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    duration_sec = total_frames / fps
+class VideoError(ValueError):
+    pass
 
-    active_timestamps: List[float] = []
-    frame_idx = 0
 
-    while True:
-        ret, frame = cap.read()
-        if not ret:
-            break
+def segment_video(path, sample_fps=5.0, motion_threshold=0.02, cut_threshold=0.18,
+                  min_green=0.12, min_segment_sec=1.5):
+    cap = cv2.VideoCapture(str(path))
+    try:
+        if not cap.isOpened():
+            raise VideoError("Cannot open video. The file may be corrupt or its codec unsupported.")
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        if not math.isfinite(fps) or not 0 < fps <= 1000:
+            fps = 25.0
+        step = max(1, round(fps / sample_fps))
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
-        if frame_idx % sample_every_n_frames == 0:
-            hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-            # Detect typical turf green range
-            lower_green = np.array([30, 35, 35])
-            upper_green = np.array([85, 255, 255])
-            mask = cv2.inRange(hsv, lower_green, upper_green)
-            green_ratio = float(np.count_nonzero(mask)) / float(mask.size)
+        samples, prev, total = [], None, 0
+        while cap.grab():
+            if total % step == 0:
+                ok, frame = cap.retrieve()
+                if ok:
+                    small = cv2.resize(frame, (160, 90))
+                    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+                    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+                    green = float(np.mean(cv2.inRange(hsv, (35, 40, 40), (85, 255, 255)) > 0))
+                    diff = 0.0 if prev is None else float(np.mean(cv2.absdiff(gray, prev))) / 255
+                    samples.append((total / fps, diff, green))
+                    prev = gray
+            total += 1
+    finally:
+        cap.release()
 
-            if green_ratio >= green_pitch_threshold:
-                active_timestamps.append(round(frame_idx / fps, 2))
+    if not samples:
+        raise VideoError("No readable frames in video.")
+    duration = total / fps
 
-        frame_idx += 1
+    # Split at camera cuts and where smoothed activity changes state.
+    diffs = [0.0 if d >= cut_threshold else d for _, d, _ in samples]
+    bounds, state = [0], None
+    for i in range(len(samples)):
+        active = np.mean(diffs[max(0, i - 2): i + 3]) >= motion_threshold
+        cut = samples[i][1] >= cut_threshold
+        long_enough = samples[i][0] - samples[bounds[-1]][0] >= min_segment_sec
+        if state is None:
+            state = active
+        elif (cut or active != state) and long_enough:
+            bounds.append(i)
+            state = active
 
-    cap.release()
+    # Fold a very short tail into the previous segment.
+    if len(bounds) > 1 and duration - samples[bounds[-1]][0] < min_segment_sec:
+        bounds.pop()
 
-    # Merge nearby timestamps into padded segments
-    segments: List[Dict] = []
-    if active_timestamps:
-        start = max(0.0, active_timestamps[0] - padding_seconds)
-        end = min(duration_sec, active_timestamps[0] + padding_seconds)
+    segments = []
+    for n, start in enumerate(bounds):
+        end = bounds[n + 1] if n + 1 < len(bounds) else len(samples)
+        motion = float(np.mean(diffs[start:end]))
+        green = float(np.mean([s[2] for s in samples[start:end]]))
+        segments.append({
+            "start_sec": round(samples[start][0], 2),
+            "end_sec": round(samples[end][0] if end < len(samples) else duration, 2),
+            "label": ACTION if motion >= motion_threshold and green >= min_green else BREAK,
+            "motion_score": round(motion, 4),
+        })
 
-        for t in active_timestamps[1:]:
-            if t - padding_seconds <= end + 1.5:
-                end = min(duration_sec, t + padding_seconds)
-            else:
-                segments.append({"start": round(start, 2), "end": round(end, 2), "type": "live_play"})
-                start = max(0.0, t - padding_seconds)
-                end = min(duration_sec, t + padding_seconds)
-
-        segments.append({"start": round(start, 2), "end": round(end, 2), "type": "live_play"})
-
-    result = {
-        "video_path": video_path,
-        "fps": round(fps, 2),
-        "duration_sec": round(duration_sec, 2),
-        "padding_seconds": padding_seconds,
-        "segments": segments,
+    return {
+        "duration_sec": round(duration, 2), "fps": round(fps, 2), "width": width,
+        "height": height, "total_frames": total, "segments": segments,
+        "method": "motion_heuristic",
+        "warnings": ["Video is very short; segmentation is unreliable."] if duration < 2 * min_segment_sec else [],
     }
-
-    Path(output_json).parent.mkdir(parents=True, exist_ok=True)
-    with open(output_json, "w", encoding="utf-8") as f:
-        json.dump(result, f, indent=2)
-
-    return result

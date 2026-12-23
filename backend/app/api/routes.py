@@ -1,3 +1,15 @@
+from app.services.broadcast_ocr import OCRError, sync_broadcast
+from typing import Optional
+from fastapi import Form
+from app.services.player_tracker import TrackingError, track_players
+import shutil
+from pathlib import Path
+from uuid import uuid4
+from fastapi import HTTPException
+from app.services.video_segmenter import VideoError, segment_video
+
+UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent / "uploads"
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 import shutil
 from pathlib import Path
 from typing import Optional
@@ -217,3 +229,53 @@ def search_cricsheet_players(q: str = "", limit: int = 25):
         return {"total_players_in_db": total, "results": [dict(r) for r in rows]}
     finally:
         conn.close()
+
+@router.post("/videos/segment")
+def segment_uploaded_video(file: UploadFile = File(...)):
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in {".mp4", ".mov", ".webm"}:
+        raise HTTPException(status_code=415, detail="Upload an MP4, MOV or WebM file")
+    dest = UPLOAD_DIR / f"{uuid4().hex}{suffix}"
+    try:
+        with dest.open("wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+        return {"filename": file.filename, **segment_video(dest)}
+    except VideoError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    finally:
+        dest.unlink(missing_ok=True)
+
+
+@router.post("/videos/track")
+def track_video(file: UploadFile = File(...), start_sec: float = Form(0.0),
+                end_sec: Optional[float] = Form(None)):
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in {".mp4", ".mov", ".webm"}:
+        raise HTTPException(status_code=415, detail="Upload an MP4, MOV or WebM file")
+    dest = UPLOAD_DIR / f"{uuid4().hex}{suffix}"
+    try:
+        with dest.open("wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+        return track_players(dest, start_sec, end_sec)
+    except TrackingError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    finally:
+        dest.unlink(missing_ok=True)
+
+
+@router.post("/videos/ocr-sync")
+def ocr_sync(file: UploadFile = File(...), interval_sec: float = Form(1.5),
+             bottom_frac: float = Form(0.18), squad: str = Form("")):
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in {".mp4", ".mov", ".webm"}:
+        raise HTTPException(status_code=415, detail="Upload an MP4, MOV or WebM file")
+    dest = UPLOAD_DIR / f"{uuid4().hex}{suffix}"
+    try:
+        with dest.open("wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+        names = [n.strip() for n in squad.split(",") if n.strip()]
+        return sync_broadcast(dest, interval_sec, bottom_frac, squad_names=names)
+    except OCRError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    finally:
+        dest.unlink(missing_ok=True)
