@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cricket AI Intelligence Platform</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --low: #22c55e;
+      --mod: #eab308;
+      --high: #ef4444;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); }
+    header { padding: 14px 24px; background: #0b1120; border-bottom: 1px solid #334155; display: flex; justify-content: space-between; align-items: center; }
+    .badge { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: #1e3a8a; color: #bae6fd; }
+    .grid { display: grid; grid-template-columns: 280px 1fr 340px; gap: 16px; padding: 16px; min-height: calc(100vh - 60px); }
+    .card { background: var(--card); border: 1px solid #334155; border-radius: 12px; padding: 16px; }
+    .player-item { padding: 10px; border-radius: 8px; margin-bottom: 8px; background: #0f172a; cursor: pointer; display: flex; justify-content: space-between; align-items: center; border: 1px solid transparent; }
+    .player-item:hover, .player-item.active { border-color: var(--accent); }
+    .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+    .pitch-wrap { position: relative; width: 100%; height: 340px; background: radial-gradient(circle, #166534 0%, #14532d 70%, #052e16 100%); border-radius: 12px; border: 2px solid #22c55e55; overflow: hidden; }
+    .pitch-strip { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 38px; height: 170px; background: #d6b27c; border: 1px solid #fef3c7; border-radius: 3px; }
+    .marker { position: absolute; transform: translate(-50%, -50%); padding: 4px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; color: #0f172a; cursor: pointer; box-shadow: 0 0 12px rgba(0,0,0,0.5); }
+    .stress-bar { height: 8px; background: #0f172a; border-radius: 99px; overflow: hidden; margin: 4px 0 10px; }
+    .stress-fill { height: 100%; transition: width 0.3s ease; }
+    .muted { color: var(--muted); font-size: 12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <strong>Cricket AI Intelligence Platform</strong>
+      <span class="muted" style="margin-left:10px;">Matches (ODI/T20/IPL) & Net Practice Mode</span>
+    </div>
+    <span class="badge">Live 2D ↔ 3D Sync Ready</span>
+  </header>
+
+  <div class="grid">
+    <!-- Left: Squad -->
+    <div class="card">
+      <h3 style="margin-top:0;">Squad & Practice Roster</h3>
+      <div id="roster"></div>
+    </div>
+
+    <!-- Center: Interactive Ground View -->
+    <div class="card">
+      <h3 style="margin-top:0;">Synchronized Ground Positioning View</h3>
+      <p class="muted">Click any player marker to inspect their thermal-style stress map, injury history, and safe replacement options.</p>
+      <div class="pitch-wrap" id="ground">
+        <div class="pitch-strip"></div>
+      </div>
+      <div style="margin-top:16px; display:flex; justify-content:space-between; font-size:13px;">
+        <span>Win Prob (IND): <strong style="color:var(--low);">54%</strong></span>
+        <span>Win Prob (AUS): <strong style="color:var(--accent);">46%</strong></span>
+      </div>
+    </div>
+
+    <!-- Right: Player Inspector -->
+    <div class="card">
+      <h3 style="margin-top:0;">Player Inspector</h3>
+      <div id="inspector" class="muted">Select a player to view thermal stress & replacement guidance.</div>
+    </div>
+  </div>
+
+  <script>
+    const players = [
+      { id: 1, name: "Jasprit Bumrah", role: "Bowler", risk: 82, cat: "High", mode: "Personal Baseline", x: 50, y: 24, stress: { shoulder: 72, lower_back: 88, left_knee: 65, hamstring: 74, ankle: 61 }, advice: "Rest / Replace with Mohammed Siraj", injury: "Lower Back Tightness (Pain: 5/10)" },
+      { id: 2, name: "Mohammed Siraj", role: "Bowler", risk: 32, cat: "Low", mode: "Personal Baseline", x: 25, y: 42, stress: { shoulder: 35, lower_back: 32, left_knee: 30, hamstring: 33, ankle: 25 }, advice: "Normal match position", injury: "None (Pain: 1/10)" },
+      { id: 3, name: "Rohit Sharma", role: "Batsman", risk: 24, cat: "Low", mode: "Personal Baseline", x: 50, y: 66, stress: { shoulder: 22, lower_back: 25, left_knee: 30, hamstring: 27, ankle: 20 }, advice: "Normal match position", injury: "None (Pain: 0/10)" },
+      { id: 4, name: "Arjun Rao", role: "Bowler", risk: 51, cat: "Moderate", mode: "Net Practice (Role Cohort Baseline)", x: 74, y: 48, stress: { shoulder: 55, lower_back: 48, left_knee: 52, hamstring: 58, ankle: 40 }, advice: "Monitor load / Low-intensity fielding", injury: "No prior history (Cold-start)" }
+    ];
+
+    function colorFor(cat) {
+      if (cat === "High") return "#ef4444";
+      if (cat === "Moderate") return "#eab308";
+      return "#22c55e";
+    }
+
+    function selectPlayer(p) {
+      document.querySelectorAll(".player-item").forEach(el => el.classList.toggle("active", Number(el.dataset.id) === p.id));
+      const bars = Object.entries(p.stress).map(([k, v]) => {
+        const col = v >= 70 ? "#ef4444" : v >= 45 ? "#eab308" : "#22c55e";
+        return `<div><div style="display:flex;justify-content:space-between;font-size:12px;"><span>${k.replace('_',' ')}</span><span>${v}%</span></div><div class="stress-bar"><div class="stress-fill" style="width:${v}%;background:${col};"></div></div></div>`;
+      }).join("");
+      document.getElementById("inspector").innerHTML = `
+        <h4 style="margin:0 0 4px;">${p.name}</h4>
+        <div class="muted" style="margin-bottom:10px;">${p.role} • ${p.mode}</div>
+        <div style="margin-bottom:12px;">Risk Score: <strong style="color:${colorFor(p.cat)};">${p.risk}/100 (${p.cat})</strong></div>
+        <div style="margin-bottom:12px;font-size:12px;"><strong>History:</strong> ${p.injury}</div>
+        <div style="margin-bottom:12px;font-size:12px;"><strong>Action:</strong> ${p.advice}</div>
+        <h4 style="margin:12px 0 8px;">Thermal-Style Body Stress</h4>
+        ${bars}
+      `;
+    }
+
+    const roster = document.getElementById("roster");
+    const ground = document.getElementById("ground");
+
+    players.forEach(p => {
+      const item = document.createElement("div");
+      item.className = "player-item";
+      item.dataset.id = p.id;
+      item.innerHTML = `<div><div><strong>${p.name}</strong></div><div class="muted">${p.role}</div></div><span class="dot" style="background:${colorFor(p.cat)}"></span>`;
+      item.onclick = () => selectPlayer(p);
+      roster.appendChild(item);
+
+      const m = document.createElement("div");
+      m.className = "marker";
+      m.style.left = p.x + "%";
+      m.style.top = p.y + "%";
+      m.style.background = colorFor(p.cat);
+      m.textContent = p.name.split(" ")[0];
+      m.onclick = () => selectPlayer(p);
+      ground.appendChild(m);
+    });
+
+    selectPlayer(players[0]);
+  </script>
+</body>
+</html>
